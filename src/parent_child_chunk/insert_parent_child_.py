@@ -5,11 +5,13 @@ import json
 #导入环境变量包
 #导入路径操作类
 from pathlib import Path
+
+import structlog
 from langchain_core.documents import Document
 from sqlalchemy import MetaData, create_engine, Table, Column, Text
 #导入sql操作类
 from sqlalchemy import insert, Table, MetaData
-from src.parent_child_chunk.init_model import engine, pg_vector
+from src.parent_child_chunk.init_model import engine, get_pg_vector
 metadata = MetaData()
 #当前的根路径
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +29,10 @@ disease_parent_chuck_table = Table("disease_parent_chuck"  # 表名
                                    , Column("title", Text,nullable=False)
                                    , Column("text", Text,nullable=False)
                                    , Column("revision", Text,nullable=False))
+from src.logging_config import setup_logging
+setup_logging()
+
+logger =structlog.get_logger(__name__)
 if __name__ == '__main__':
     metadata.drop_all(engine)
     metadata.create_all(engine)
@@ -73,7 +79,8 @@ if __name__ == '__main__':
                                               },id=child_chuck_json["id"]))
             #到达1000条，批量插入一次
             if len(child_chunk_list)>=1000:
-                pg_vector.add_documents(child_chunk_list,ids=[child.id for child in child_chunk_list])
+                get_pg_vector().add_documents(child_chunk_list,ids=[child.id for child in child_chunk_list])
                 child_chunk_list=[]
         #插入剩余的数据
-        pg_vector.add_documents(child_chunk_list,ids=[child.id for child in child_chunk_list])
+        get_pg_vector().add_documents(child_chunk_list,ids=[child.id for child in child_chunk_list])
+    logger.info("数据插入完成")

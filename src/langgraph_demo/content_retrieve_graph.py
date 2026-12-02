@@ -4,12 +4,13 @@ import pypinyin
 import re
 import traceback
 
+import structlog
+
 from langgraph.types import RetryPolicy
 from pydantic import BaseModel
 from src.langgraph_demo.init_redis import redis_template
 from src.parent_child_chunk.content_retrieve_constant import ABSTRACT_SYMPTOM_PROMPT
 from langchain_core.runnables import RunnableConfig
-from src.langgraph_demo.init_logging import logger
 from src.langgraph_demo.langgraph_demo_graph_constant import (
     NORMAL_CITATION, ERROR_CITATION, NO_CITATION,
     ANSWER_STATUS_NORMAL, ANSWER_STATUS_REFUSE,
@@ -27,6 +28,8 @@ from langchain_core.messages import HumanMessage, AIMessage
 from typing import TypedDict, Literal, cast
 from langgraph.graph import StateGraph,START,END
 from src.parent_child_chunk.init_model import model, DATA_BASE_URL
+
+logger = structlog.get_logger(__name__)
 
 #======================================预定义常量=======================================
 
@@ -197,11 +200,11 @@ def input_pre_handle(state:State):
         #把类型投射到模型调用的结果，让结果获得类型，就是方便ide取获取字段，其实就是套一层皮，不保证返回的真的是OutputStructure
         res = cast(OutputStructure, StructuredQwenModel.invoke(SYSTEM_PROMPT))
         #正常结果如下:["label":'','reason':''。。。。]
-        print("res",res)
+        logger.info("res", res=res)
         #取出数据
         label = res.label
         reason = res.reason
-        print(f"本条评判{label}的原因是{reason}")
+        logger.info("本条评判", label=label, reason=reason)
         danger_answer = res.danger_answer
         text_symptom_dict_list = res.text_symptom_dict_list
 
@@ -519,7 +522,7 @@ async def send_to_llm(state:State, runnableConfig:RunnableConfig):
     if not state.get('retry_count', 0):
         res_buffer=[]
         #chain才能传入dict，因为chain能填入占位符，普通model只能传个字符串了
-        print("历史信息：",history_msgs)
+        logger.info("历史信息", history_msgs=history_msgs)
         async_res = chain.astream({"info": info, "changed_question": changed_question, "history": history_msgs}, config=runnableConfig)
         #相当于在每次都await等待res
         async for res in async_res:

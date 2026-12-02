@@ -3,19 +3,19 @@ from typing import Any
 from collections import defaultdict
 import jieba
 import rank_bm25
-from sqlalchemy import Table, MetaData
-import datetime
-from sqlalchemy import select
 
 from src.langgraph_demo.langgraph_demo_graph_constant import whole_symptoms_list
 from src.parent_child_chunk.content_retrieve_constant import ABSTRACT_SYMPTOM_PROMPT
-from src.parent_child_chunk.insert_parent_child_ import disease_parent_chuck_table
 
 import json
 
-from src.parent_child_chunk.init_model import engine, pg_vector
+from src.parent_child_chunk.init_model import get_pg_vector
+from src.repository.chunk_repository import (
+    fetch_all_child_chunks,
+    find_parent_chunks_by_ids,
+    find_parent_ids_by_diseases,
+)
 
-import time
 from src.data_graph.neo4j_init import neo4j_driver
 from src.parent_child_chunk.init_model import model
 
@@ -24,7 +24,7 @@ from src.parent_child_chunk.init_model import model
 def retrieve_by_embedding(question:str,k=5)->list:
     embedding_limit_number=1
     #1，根据问题查找子块，返回distance得分，越小越相关
-    search_res = pg_vector.similarity_search_with_score(question, k)
+    search_res = get_pg_vector().similarity_search_with_score(question, k)
     #2，字块解析出父id和score，放入对应的set
     best_score_parent_ids_dict:dict[str,float]={}
     for search_re,score in search_res:
@@ -49,18 +49,14 @@ def retrieve_by_embedding(question:str,k=5)->list:
 #关键词检索到父块的函数，根据bm2.5的排名，确定最终的父块
 def retrieve_by_keyword(question:str)-> list:
     keyword_limit_number=1
-    langchain_pg_embedding_table = Table('langchain_pg_embedding', MetaData(), autoload_with=engine)
     #分好的关键词列表，用于建立倒排索引
     child_chunk_documents=[]
     #父id列表（和关键词一一对应）
     child_chunk_parentids_res=[]
-    #1.1查出所有子块数据
-    select_statement = select(langchain_pg_embedding_table.c.id, langchain_pg_embedding_table.c.document,
-                              langchain_pg_embedding_table.c.cmetadata)
-    with engine.begin() as connect:
-        res = connect.execute(select_statement).mappings()
+    #1.1查出所有子块数据（数据访问在 repository 层）
+    res = fetch_all_child_chunks()
     #1.2处理子块数据列表，保存到结果集（一个是分好的关键词，一个是对应的metadata，要根据关键词分出的id，回查metadata）
-    for one_res in res.all():
+    for one_res in res:
         #1.2.1子块的文本数据和metadata
         document = one_res["document"]
         metadata = one_res["cmetadata"]["parent_id"]
@@ -130,11 +126,7 @@ def retrieve_by_knowledge_graph(question:str,symptoms_list_in_question:list=None
     if not disease_list:
         return []
     #3,通过病名查询出父块资料的ids(注意，一个病名有多个父块)
-    with (engine.begin() as connect):
-
-        parent_id_list = connect.execute(select(disease_parent_chuck_table.c.id)
-                                         .where(disease_parent_chuck_table.c.disease.in_(disease_list))
-                                         ).scalars().all()
+    parent_id_list = find_parent_ids_by_diseases(disease_list)
 
     #4,有了disease_list，获取到对应的父块资料的，但是由于一个病只能有一条父块上桌，所以需要比出这个病的最小score的doc
 
@@ -165,7 +157,7 @@ def get_doc_with_score_by_parent_id_list(parent_id_list: list[Any], question: st
         return []
     # 根据parent_id_list查询对应的子块向量得分（要最小的得分）
     # 这边k要设置很大哦，限制了返回几个字段
-    search_res_list = pg_vector.similarity_search_with_score(question, k=10000, filter={
+    search_res_list = get_pg_vector().similarity_search_with_score(question, k=10000, filter={
         "parent_id": {
             "$in": parent_id_list
         }
@@ -198,11 +190,8 @@ def get_doc_with_score_by_parent_id_list(parent_id_list: list[Any], question: st
 
 #通过ParentIds和score获取到数据库查询对应的父块
 def find_parent_chuck_by_parent_id_scores(best_score_parent_ids:dict)->list:
-    #1,先将dict的key转换为list，批量查询父块。
-    with (engine.begin() as conn):
-        execute_res = conn.execute(
-            select(disease_parent_chuck_table).where(disease_parent_chuck_table.c.id.in_(best_score_parent_ids.keys()))
-        ).mappings()
+    #1,先将dict的key转换为list，批量查询父块（数据访问在 repository 层）。
+    execute_res = find_parent_chunks_by_ids(list(best_score_parent_ids.keys()))
     res=[]
     #2,根据父块id来查找best_score_parent_ids对应的score，加入到dict里面,返回结果
     for execute_re in execute_res:
@@ -216,15 +205,8 @@ def find_parent_chuck_by_parent_ids(parent_ids) -> list:
     #1,给parentids贴顺序号
     id_index_dict_list = {id: index for index, id in enumerate(parent_ids)}
 
-    #2,执行查询
-    with (engine.begin() as conn):
-        execute_res = conn.execute(
-            select(disease_parent_chuck_table).where(disease_parent_chuck_table.c.id.in_(parent_ids))
-        ).mappings()
-        res=[]
-        for execute_re in execute_res:
-            #因为返回的是row-mapping对象，需要转化为py的dict
-            res.append(dict(execute_re))
+    #2,执行查询（数据访问在 repository 层，返回的已经是 dict）
+    res = find_parent_chunks_by_ids(parent_ids)
     # 3,按照传入顺序排序
     res.sort(key=lambda re:id_index_dict_list[re["id"]])
     return res

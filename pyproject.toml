@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.141.1",
     "httpx>=0.28.1",
+    "ipykernel>=7.3.0",
     "jieba>=0.42.1",
     "langchain>=1.4.0",
     "langchain-openai>=1.6.2",
@@ -14,6 +15,7 @@ dependencies = [
     "neo4j>=6.3.1",
     "path>=17.1.1",
     "pillow>=12.3.0",
+    "pydantic-settings>=2.15.0",
     "pypinyin>=0.55.0",
     "pytest>=9.1.1",
     "python-dotenv>=1.2.3",
@@ -24,6 +26,7 @@ dependencies = [
     "rich>=15.0.0",
     "sqlalchemy>=2.0.54",
     "sse-starlette>=3.5.1",
+    "structlog>=26.1.0",
     "uvicorn>=0.53.0",
 ]
 [tool.pytest.ini_options]

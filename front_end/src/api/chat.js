@@ -38,7 +38,7 @@ export async function* getStreamChatApi(question, threadId = crypto.randomUUID()
         while ((idx = buffer.indexOf("\n\n")) !== -1) {
 
             const raw = buffer.slice(0, idx);
-            buffer = buffer.slice(idx + 4);
+            buffer = buffer.slice(idx + 2);
             yield parseOneMessage(raw);
         }
     }
@@ -52,15 +52,13 @@ const parseOneMessage=(message)=>{
     //先把message每一行遍历出来
 
     for (let chunk of message.split("\n")){
-        //你用了框架，所以靠的/r/n分隔，/r去掉
-        if (chunk.endsWith('\r')) chunk = chunk.slice(0, -1)
         //如果一行以data开头，说明是数据，追加最终列表
-        if(chunk.startsWith("data: ")){
-            dataLines.push(chunk.slice(5).replace(/^ /, ""));// 切片 5 而不是 6：SSE 允许 "data:xxx" 无空格，这里只去掉一个协议空格
-        }else if(chunk.startsWith("event: ")){
-            // "event: " 是 7 个字符（含冒号后的空格），slice(6) 会切出 " done"
+        if(chunk.startsWith("data:")){
+            dataLines.push(chunk.slice(5).replace(/^ /, ""));
+        }else if(chunk.startsWith("event:")){
             event = chunk.slice(6).trim();
         }
-    }
+    }2
+    console.log("本次消息解析结果", {event,data: dataLines.join("\n")})
     return {event,data: dataLines.join("\n")}
 }
