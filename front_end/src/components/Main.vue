@@ -1,37 +1,85 @@
 <script setup>
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, onMounted } from 'vue'
 import { getStreamChatApi } from '../api/chat.js'
+import { meApi } from '../api/auth.js'
+import {
+  createSessionApi,
+  getMessagesApi,
+  listSessionsApi,
+} from '../api/session.js'
 
 // ================= 会话管理 =================
-// 每个会话：{ id, title, messages }
+// 每个会话：{ id, title, messages, loaded }
 const sessions = ref([])
 const activeId = ref('')
+const username = ref('')
 
 const activeSession = computed(() =>
   sessions.value.find(s => s.id === activeId.value)
 )
 const messages = computed(() => activeSession.value?.messages ?? [])
 
-// 空状态时的示例问题，点一下直接发送
 const examples = [
   '帕金森氏症有哪些早期表现？',
   '我最近老睡不着，白天还心慌，怎么回事',
   '中風和脑积水都会引起认知障碍，有什么区别',
 ]
 
-function createSession() {
-  const s = {
-    id: crypto.randomUUID(),   // 同时作为后端的 session_id
-    title: '新对话',
-    messages: [],
+onMounted(async () => {
+  try {
+    const user = await meApi()
+    username.value = user.nickname || user.username
+  } catch (e) {
+    // 401 由响应拦截器处理
   }
-  sessions.value.unshift(s)
-  activeId.value = s.id
-  return s
+  await loadSessions()
+})
+
+async function loadSessions() {
+  const list = await listSessionsApi()
+  sessions.value = list.map(s => ({
+    id: s.id,
+    title: s.title,
+    messages: [],
+    loaded: false,
+  }))
+
+  if (!sessions.value.length) {
+    await createSession()
+    return
+  }
+  activeId.value = sessions.value[0].id
+  await switchSession(activeId.value)
 }
 
-function switchSession(id) {
+async function createSession() {
+  const s = await createSessionApi('新对话')
+  const item = { id: s.id, title: s.title, messages: [], loaded: true }
+  sessions.value.unshift(item)
+  activeId.value = item.id
+  return item
+}
+
+async function switchSession(id) {
   activeId.value = id
+  const session = sessions.value.find(s => s.id === id)
+  if (session && !session.loaded) {
+    const list = await getMessagesApi(id)
+    let lastQuestion = ''
+    session.messages = list.map((m, index) => {
+      const isUser = m.role === 'USER'
+      if (isUser) lastQuestion = m.content
+      return {
+        id: m.id ?? `${id}-${index}`,
+        role: isUser ? 'user' : 'ai',
+        content: m.content,
+        threadId: m.threadId,
+        question: isUser ? m.content : lastQuestion,
+        stopped: false,
+      }
+    })
+    session.loaded = true
+  }
   scrollToBottom()
 }
 
@@ -41,9 +89,6 @@ const loading = ref(false)
 const listRef = ref(null)
 let controller = null
 
-// 首次进入先建一个空会话
-createSession()
-
 async function send(text) {
   const q = (text ?? input.value).trim()
   if (!q || loading.value) return
@@ -51,31 +96,36 @@ async function send(text) {
   const session = activeSession.value
   if (!session) return
 
-  // 每轮新 thread_id（checkpointer 用）；session.id 是会话级（Redis 历史用）
+  // 每轮新 thread_id（checkpointer 用）；session.id 是会话级（Redis 历史 / 消息表用）
   const threadId = crypto.randomUUID()
 
-  // 第一轮用问题当会话标题
   if (session.title === '新对话') {
     session.title = q.length > 18 ? q.slice(0, 18) + '…' : q
   }
 
-  session.messages.push({ role: 'user', content: q })
+  session.messages.push({ id: `u-${threadId}`, role: 'user', content: q })
   input.value = ''
   loading.value = true
   controller = new AbortController()
   scrollToBottom()
 
-  // index 提到 try 外面：catch 里处理"已停止"时还要用它
   let index = -1
   try {
-    session.messages.push({ role: 'ai', content: '', threadId, question: q })
+    session.messages.push({
+      id: `a-${threadId}`,
+      role: 'ai',
+      content: '',
+      threadId,
+      question: q,
+      stopped: false,
+    })
     index = session.messages.length - 1
 
     let finalAnswer = ''
-    for await (const {event, data} of getStreamChatApi(
-      q, threadId, controller.signal, "/api/chat", session.id,
+    for await (const { event, data } of getStreamChatApi(
+      q, threadId, controller.signal, '/api/chat', session.id,
     )) {
-      if (event === "done") {
+      if (event === 'done') {
         finalAnswer = data
       } else {
         session.messages[index].content += data
@@ -86,15 +136,13 @@ async function send(text) {
     }
   } catch (e) {
     if (e.name === 'AbortError') {
-      // 用户点了停止：保留已生成的内容，标记为可重试
       if (index >= 0) {
         session.messages[index].content += '\n\n（已停止）'
         session.messages[index].stopped = true
       }
     } else {
-      console.log(e)
-      // 拦截器已经弹过气泡了，这里只补个占位，免得用户以为卡死
-      session.messages.push({ role: 'ai', content: '（请求失败，请看上方提示）' })
+      console.error(e)
+      session.messages.push({ id: `err-${Date.now()}`, role: 'ai', content: '（请求失败，请稍后重试）' })
     }
   } finally {
     controller = null
@@ -103,12 +151,10 @@ async function send(text) {
   }
 }
 
-// 停止生成：中断 fetch，后端会收到连接断开，图在最后一个完成的节点处停下
 function stop() {
   controller?.abort()
 }
 
-// 重试：用同一个 thread_id 调 /retry，后端从最后一个完成的节点继续
 async function retry(msg) {
   const session = activeSession.value
   if (!msg?.threadId || !msg?.question || !session || loading.value) return
@@ -121,10 +167,10 @@ async function retry(msg) {
 
   try {
     let finalAnswer = ''
-    for await (const {event, data} of getStreamChatApi(
-      msg.question, msg.threadId, controller.signal, "/api/retry", session.id,
+    for await (const { event, data } of getStreamChatApi(
+      msg.question, msg.threadId, controller.signal, '/api/retry', session.id,
     )) {
-      if (event === "done") {
+      if (event === 'done') {
         finalAnswer = data
       } else {
         msg.content += data
@@ -138,7 +184,7 @@ async function retry(msg) {
       msg.content += '\n\n（已停止）'
       msg.stopped = true
     } else {
-      console.log(e)
+      console.error(e)
       msg.content += '\n\n（重试失败）'
     }
   } finally {
@@ -148,12 +194,16 @@ async function retry(msg) {
   }
 }
 
-// Enter 发送，Shift+Enter 换行
 function onKeydown(e) {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     send()
   }
+}
+
+function logout() {
+  localStorage.removeItem('token')
+  window.location.reload()
 }
 
 function scrollToBottom() {
@@ -186,6 +236,10 @@ function scrollToBottom() {
         >
           {{ s.title }}
         </div>
+      </div>
+      <div class="p-3 border-t border-slate-100 flex items-center justify-between gap-2">
+        <span class="text-sm text-slate-600 truncate">{{ username }}</span>
+        <el-button link type="primary" size="small" @click="logout">退出</el-button>
       </div>
     </aside>
 
@@ -221,7 +275,7 @@ function scrollToBottom() {
           </div>
 
           <!-- 消息气泡 -->
-          <template v-for="m in messages" :key="m">
+          <template v-for="m in messages" :key="m.id">
             <div
               class="flex"
               :class="m.role === 'user' ? 'justify-end' : 'justify-start'"

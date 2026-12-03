@@ -1,64 +1,61 @@
-import {axiosInstance} from "../axios/axios.js";
-
-export const chatApi=async(question, threadId = crypto.randomUUID())=>{
-    return await axiosInstance.post("/api/chat", {
-        "question": question,
-        "thread_id": threadId
-    })
-}
-
-
-export async function* getStreamChatApi(question, threadId = crypto.randomUUID(), signal, endpoint = "/api/chat", sessionId = "") {
-    //应该是在抓取数据
-    const res =await fetch(endpoint, {
+export async function* getStreamChatApi(question, threadId, signal, endpoint, sessionId = "") {
+    const token = localStorage.getItem("token");
+    const res = await fetch(endpoint, {
         method: "POST",
         headers: {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-            "question": question,
-            "thread_id": threadId,
-            "session_id": sessionId   // 整个会话固定，后端用它读写 Redis 历史
+            question,
+            thread_id: threadId,
+            session_id: sessionId,
         }),
-        signal,   // AbortController 的中止信号，调用 controller.abort() 会中断这次请求
+        signal,
     });
+
+    if (res.status === 401) {
+        localStorage.removeItem("token");
+        window.location.reload();
+        throw new Error("未登录");
+    }
+    if (!res.ok || !res.body) {
+        throw new Error(`HTTP ${res.status}`);
+    }
+
     const textDecoder = new TextDecoder();
     const reader = res.body.getReader();
     let buffer = "";
-    //开始循环读取数据,直到done
-    while (true) {
-        const {done, value} = await reader.read();
-        if (done) break;
-        // stream:true 防止中文多字节字符跨 chunk 被切成乱码
-        buffer += textDecoder.decode(value, { stream: true });
-        let idx;2
-        buffer = buffer.replace(/\r\n/g, '\n')
-        //因为网络块是按照 "\r\n\r\n" 分的，获取的文本段按照 "\r\n\r\n" 分割
-        console.log("buffer",buffer,buffer.indexOf("\n\n"))
-        while ((idx = buffer.indexOf("\n\n")) !== -1) {
 
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += textDecoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, "\n");
+
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
             const raw = buffer.slice(0, idx);
             buffer = buffer.slice(idx + 2);
-            yield parseOneMessage(raw);
+            if (raw.trim()) {
+                yield parseOneMessage(raw);
+            }
         }
     }
     if (buffer.trim()) yield parseOneMessage(buffer);
 }
 
-// 单个sse网络块："event:done \n data:你 \n data:好" 这是需要解析的
-const parseOneMessage=(message)=>{
-    const dataLines = []
-    let event="token"
-    //先把message每一行遍历出来
+const parseOneMessage = (message) => {
+    const dataLines = [];
+    let event = "token";
 
-    for (let chunk of message.split("\n")){
-        //如果一行以data开头，说明是数据，追加最终列表
-        if(chunk.startsWith("data:")){
+    for (let chunk of message.split("\n")) {
+        if (chunk.endsWith("\r")) chunk = chunk.slice(0, -1);
+        if (chunk.startsWith("data:")) {
             dataLines.push(chunk.slice(5).replace(/^ /, ""));
-        }else if(chunk.startsWith("event:")){
+        } else if (chunk.startsWith("event:")) {
             event = chunk.slice(6).trim();
         }
-    }2
-    console.log("本次消息解析结果", {event,data: dataLines.join("\n")})
-    return {event,data: dataLines.join("\n")}
-}
+    }
+    return { event, data: dataLines.join("\n") };
+};

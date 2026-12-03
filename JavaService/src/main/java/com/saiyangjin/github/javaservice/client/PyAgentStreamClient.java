@@ -19,4 +19,7 @@ public interface PyAgentStreamClient {
 
     @PostExchange(value = "/chat",contentType = MediaType.APPLICATION_JSON_VALUE,accept = MediaType.TEXT_EVENT_STREAM_VALUE)
     Flux<ServerSentEvent<String>> chat(@RequestBody AskRequest askRequest);
+
+    @PostExchange(value = "/retry",contentType = MediaType.APPLICATION_JSON_VALUE,accept = MediaType.TEXT_EVENT_STREAM_VALUE)
+    Flux<ServerSentEvent<String>> retry(@RequestBody AskRequest askRequest);
 }

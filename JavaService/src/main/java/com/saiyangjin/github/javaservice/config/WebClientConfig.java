@@ -1,6 +1,7 @@
 package com.saiyangjin.github.javaservice.config;
 
 import com.saiyangjin.github.javaservice.client.PyAgentStreamClient;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestClient;
@@ -13,8 +14,8 @@ import org.springframework.web.service.invoker.HttpServiceProxyFactory;
 public class WebClientConfig {
 
     @Bean
-    public WebClient pyWebClient() {
-        return WebClient.builder().baseUrl("http://127.0.0.1:8080").build();
+    public WebClient pyWebClient(@Value("${agent.base-url}") String baseUrl) {
+        return WebClient.builder().baseUrl(baseUrl).build();
     }
     @Bean
     public PyAgentStreamClient pyAgentClient(WebClient webClient){

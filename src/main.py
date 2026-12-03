@@ -32,7 +32,7 @@ async def lifespan(app: FastAPI):
         logger.exception("启动自检失败")
         raise RuntimeError("依赖服务不可用，应用启动失败") from exc
 
-    # 构建 LangGraph 持久化环境
+    # 构建 LangGraph 持久化环境，必须在生命周期进行，因为涉及到数据库连接池的创建，因为数据库连接池的创建涉及到异步操作，必须在应用启动时进行
     pool = AsyncConnectionPool(
         conninfo=settings.postgres_dsn,
         max_size=10,
@@ -59,6 +59,7 @@ app.include_router(chat_router)
 app.include_router(test_router)
 
 
+# 全局异常处理器，（py处理器这么落寞了吗）
 @app.exception_handler(Exception)
 async def all_exception_handler(request: Request, exc: Exception):
     logger.exception("未处理异常")

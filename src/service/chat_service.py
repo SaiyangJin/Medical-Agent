@@ -19,10 +19,11 @@ async def stream_chat(graph: Any, ask_request: AskRequest) -> AsyncIterator[dict
     question = ask_request.question
     thread_id = ask_request.thread_id
     session_id = ask_request.session_id
+    user_id = ask_request.user_id or settings.user_id
     config = {"configurable": {"thread_id": thread_id}}
 
     # 从 Redis 取出本会话的历史，随输入一起塞进图的 State
-    history = load_history(settings.user_id, session_id)
+    history = load_history(user_id, session_id)
 
     start_time = time.time()
     answer = ""
@@ -46,7 +47,7 @@ async def stream_chat(graph: Any, ask_request: AskRequest) -> AsyncIterator[dict
         if final_answer:
             answer = final_answer
             # 本轮正常结束才写入 Redis 会话历史
-            append_turn(settings.user_id, session_id, question, final_answer)
+            append_turn(user_id, session_id, question, final_answer)
             yield {"data": final_answer, "event": "done"}
     except Exception:
         save_user_request(
@@ -77,6 +78,7 @@ async def stream_retry(graph: Any, retry_request: RetryRequest) -> AsyncIterator
     question = retry_request.question
     thread_id = retry_request.thread_id
     session_id = retry_request.session_id
+    user_id = retry_request.user_id or settings.user_id
     config = {"configurable": {"thread_id": thread_id}}
 
     start_time = time.time()
@@ -102,7 +104,7 @@ async def stream_retry(graph: Any, retry_request: RetryRequest) -> AsyncIterator
             final_answer = state.values.get("answer", "")
         if final_answer:
             answer = final_answer
-            append_turn(settings.user_id, session_id, question, final_answer)
+            append_turn(user_id, session_id, question, final_answer)
             yield {"data": final_answer, "event": "done"}
     except Exception:
         save_user_request(
