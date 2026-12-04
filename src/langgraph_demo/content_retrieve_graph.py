@@ -6,7 +6,7 @@ import traceback
 
 import structlog
 
-from langgraph.types import RetryPolicy
+from langgraph.types import RetryPolicy, Command
 from pydantic import BaseModel
 from src.langgraph_demo.init_redis import redis_template
 from src.parent_child_chunk.content_retrieve_constant import ABSTRACT_SYMPTOM_PROMPT
@@ -82,7 +82,7 @@ class State(TypedDict):
     history:list #会话历史消息：[{"role":"user"|"assistant","content":"..."}]
 
 
-#具体节点函数外面包一层函数，用于实现同异步函数分流、节点记录耗时、异常降级
+#具体节点函数外面包一层函数，用于实现同异步函数分流、节点记录耗时、可视化链路、异常降级
 def node_wrapper(fn,fallback=None):
     # 定义异步函数
     # send_to_llm 节点就是异步函数，因为里面调用了流式的Api方便外面获取流式回答交给前端
@@ -215,45 +215,28 @@ def input_pre_handle(state:State):
         #根据不同的标签返回不同的结果
         if label== "normal":
             #正常结果：返回症状表、文本症状对应表和标签
-            return {"symptoms_list_in_question": symptoms_list_in_question
+            return Command(goto=NODE_INPUT_GREATER, update={"symptoms_list_in_question": symptoms_list_in_question
                 , "text_symptom_dict_list": text_symptom_dict_list
-                ,"input_pre_handle_label":label}
+                ,"input_pre_handle_label":label})
 
         if label== "danger":
             #危险结果：返回标签、危险答案、确认危险、更改危险状态
-            return {"input_pre_handle_label":label
+            return Command(goto=NODE_DANGER_HANDLER, update={"input_pre_handle_label":label
                 ,"answer_status":ANSWER_STATUS_DANGER
                 ,"danger_answer":danger_answer
-                ,"is_danger": True,}
+                ,"is_danger": True,})
 
         if label== "irrelevant":
             #无关结果：返回标签和理由和预制回答
-            return {"input_pre_handle_label":label
+            return Command(goto=NODE_REFUSE_ANSWER, update={"input_pre_handle_label":label
                 ,"answer_status":ANSWER_STATUS_REFUSE
-                ,"refuse_answer":"本问题超出了我的能力范围"}
+                ,"refuse_answer":"本问题超出了我的能力范围"})
 
     #如果症状表为空，就返回空症状表，因为neo4j失效了
-    return {"symptoms_list_in_question": []
+    return Command(goto=NODE_INPUT_GREATER, update={"symptoms_list_in_question": []
                 , "text_symptom_dict_list": []
-                ,"input_pre_handle_label":"normal"}
+                ,"input_pre_handle_label":"normal"})
 
-
-
-#输入预处理 路由函数，根据输入预处理的标签，返回对应的节点
-def input_pre_handle_router(state:State):
-    label = state["input_pre_handle_label"]
-
-    if label== "normal":
-        #如果label是normal，就返回输入优化节点
-        return NODE_INPUT_GREATER
-    if label== "danger":
-        #如果label是danger，就返回危险情况处理节点
-        return NODE_DANGER_HANDLER
-    if label== "irrelevant":
-        #如果label是irrelevant，就返回无关处理节点
-        return NODE_REFUSE_ANSWER
-    #如果label是其他，就直接结束
-    return END
 
 
 #输入优化节点,试着优化用户发送的信息，输出优化后的问题
@@ -332,7 +315,6 @@ def input_greater(state:State):
     return {"changed_question":changed_question}
 
 
-# 指代消解：用最近 2 轮对话把追问改写成独立问题
 REWRITE_PROMPT = """
 你的任务是指代消解：根据对话历史，把用户当前的问题改写成一句不依赖上下文、可以独立理解的话。
 
@@ -343,7 +325,7 @@ REWRITE_PROMPT = """
 4. 如果当前问题本身已经完整、不依赖上下文，原样返回
 5. 只输出改写后的这一句话，不要解释、不要加引号
 """
-
+# 指代消解节点：用最近 2 轮对话把追问改写成独立问题
 def rewrite_with_history(state:State):
     history = state.get("history") or []
     question = state.get("changed_question") or state["question"]
@@ -392,7 +374,7 @@ def get_score(doc,question:str)->int:
 def handle_retrieve_res(state:State):
     #0,如果三路都挂，直接维护一个refuse_answer
     if not state.get("embedding_retrieval_status", True) and not state.get("keyword_retrieval_status",True) and not state.get("graph_retrieval_status",True):
-        return {"refuse_answer":"系统超时，请稍后再试","keyword_res":[],"graph_res":[],"info":"","finally_res":[],"file_nos":[]}
+        return Command(goto=NODE_REFUSE_ANSWER, update={"refuse_answer":"系统超时，请稍后再试","keyword_res":[],"graph_res":[],"info":"","finally_res":[],"file_nos":[]})
 
     #1,取出两个返回的结果
     embedding_res = state['embedding_res']
@@ -446,7 +428,7 @@ def handle_retrieve_res(state:State):
         #拼  贴带换行，结构化的资料语句
         nos.append(index+1)
         info+=f"\n\n[{index+1}]:【{text['disease']}-{text['title']}】{text['text']}\n\n"
-    return {"keyword_res":temp_keyword_res,"graph_res":graph_res,"info":info,"finally_res":list_all,"file_nos":nos}
+    return Command(goto=NODE_SEND_TO_LLM, update={"keyword_res":temp_keyword_res,"graph_res":graph_res,"info":info,"finally_res":list_all,"file_nos":nos})
 
 #定义系统提示词，发送给大模型，取得结果
 async def send_to_llm(state:State, runnableConfig:RunnableConfig):
@@ -553,13 +535,14 @@ def validate_answer(state:State):
     # print("======================正确的编号如下", set(nos))
     #如果nums编号数组为空，说明没有引用任何编号，需要打上标记
     if not nums:
-        return {"citation_status": NO_CITATION}
+        return Command(goto=NODE_POST_GUARDRAIL, update={"citation_status": NO_CITATION})
     if set([str(num) for num in set(nums)]) <= set([str(num) for num in set(nos)]):
         #如果是子集，就说明正常
-        return {"citation_status": NORMAL_CITATION}
-    else:
-        #否则错误，维护错误状态机
-        return {"citation_status": ERROR_CITATION}
+        return Command(goto=NODE_POST_GUARDRAIL, update={"citation_status": NORMAL_CITATION})
+    #否则错误，维护错误状态机；重试3次仍出错就放弃，直接去后置处理
+    if state.get('retry_count', 0) >= 3:
+        return Command(goto=NODE_POST_GUARDRAIL, update={"citation_status": ERROR_CITATION})
+    return Command(goto=NODE_SEND_TO_LLM, update={"citation_status": ERROR_CITATION})
 
 #后置guardrail，在回答末尾加上医疗免责声明，并把一些敏感词替换掉（如"您得了"---"你可能是"）
 def post_guardrail(state:State):
@@ -580,18 +563,6 @@ def post_guardrail(state:State):
             logger.error("FastAnswer缓存操作出错,错误信息:%s",traceback.format_exc())
 
     return {"answer": answer}
-
-#检验error函数，如果error==ERROR_CITATION，那就返回END,如果不是，那就返回CONTINUE导到下一个节点
-def validate_answer_router(state:State):
-    citation_status = state.get("citation_status", ERROR_CITATION)
-    if citation_status == NO_CITATION:
-        return NODE_POST_GUARDRAIL
-    elif citation_status == ERROR_CITATION:
-        if state.get('retry_count', 0) >= 3:
-            return NODE_POST_GUARDRAIL
-        return NODE_SEND_TO_LLM
-    else:
-        return NODE_POST_GUARDRAIL
 
 def refuse_answer_handler(state:State):
     return {"answer": state["refuse_answer"],"answer_status":ANSWER_STATUS_REFUSE}
@@ -626,27 +597,16 @@ def fast_answer_judger(state:State):
     question_type = abstract_question_keyword(state['question'])
     #如果一个空，说明不能走缓存了
     if not disease or not question_type:
-        return None
+        return Command(goto=NODE_INPUT_PRE_HANDLE)
     #拼贴redis的key
-    #如果不存在此key或者值不存在，发给大模型
     redis_key = f"fast:{disease}:{question_type}"
-    if not redis_template.exists(redis_key) or not redis_template.get(redis_key):
-        return {"redis_key":redis_key}
-    #如果存在，维护一个fast_answer
-    return {"fast_answer": redis_template.get(redis_key),"redis_key":redis_key}
-
-def fast_answer_router(state:State):
-    if state.get("fast_answer", None):
-        #如果有fast_answer，走NODE_FAST_ANSWER
-        return NODE_FAST_ANSWER_HANDLER
-    return NODE_INPUT_PRE_HANDLE
-
-#处理完结果的路由，如果三路都挂，那就拒答
-def res_handle_router(state:State):
-    if state.get("refuse_answer", None):
-        return NODE_REFUSE_ANSWER
-    return NODE_SEND_TO_LLM
-
+    cached = redis_template.get(redis_key)
+    #如果不存在此key或者值不存在，发给大模型
+    if not cached:
+        return Command(goto=NODE_INPUT_PRE_HANDLE, update={"redis_key":redis_key})
+    #如果存在，直接走缓存快速回答
+    return Command(update={"fast_answer": cached,"redis_key":redis_key},
+                   goto=NODE_FAST_ANSWER_HANDLER)
 
 #如果要快速回答,要给answer生成一些什么
 def fast_answer_handler(state:State):
@@ -655,7 +615,7 @@ def fast_answer_handler(state:State):
 #================================异常降级：补偿函数区=================================
 def input_pre_handle_fall_back(state:State):
     logger.error("输入预处理函数出错,错误信息:%s",traceback.format_exc())
-    return {"symptoms_list_in_question": [], "text_symptom_dict_list": [],"input_pre_handle_label": "normal"}
+    return Command(goto=NODE_INPUT_GREATER, update={"symptoms_list_in_question": [], "text_symptom_dict_list": [],"input_pre_handle_label": "normal"})
 
 def input_greater_fall_back(state:State):
     logger.error("输入优化节点出错,错误信息:%s",traceback.format_exc())
@@ -675,7 +635,7 @@ def graph_fall_back(state:State):
 
 def fast_answer_fall_back(state:State):
     logger.error("快速回答节点出错,错误信息:%s",traceback.format_exc())
-    return {"fast_answer": None,"redis_key":None}
+    return Command(goto=NODE_INPUT_PRE_HANDLE, update={"fast_answer": None,"redis_key":None})
 
 
 
@@ -711,10 +671,7 @@ graph.add_node(NODE_REWRITE_WITH_HISTORY, node_wrapper(rewrite_with_history))
 graph.add_edge(START, NODE_FAST_ANSWER_JUDGER)
 #如果安全检查有问题，到danger_situation_handler处理
 #如果安全检查没有问题，到retrieve_by_keyword_node和retrieve_by_embedding_node
-graph.add_conditional_edges(NODE_FAST_ANSWER_JUDGER, fast_answer_router)
 
-# graph.add_edge(NODE_INPUT_PRE_HANDLE,NODE_INPUT_GREATER)
-graph.add_conditional_edges(NODE_INPUT_PRE_HANDLE,input_pre_handle_router)
 #4，尾部连接
 graph.add_edge(NODE_INPUT_GREATER,NODE_REWRITE_WITH_HISTORY)
 graph.add_edge(NODE_REWRITE_WITH_HISTORY,NODE_RETRIEVE_KEYWORD)
@@ -724,11 +681,9 @@ graph.add_edge(NODE_RETRIEVE_KEYWORD,    NODE_HANDLE_RETRIEVE_RES)
 graph.add_edge(NODE_RETRIEVE_EMBEDDING,  NODE_HANDLE_RETRIEVE_RES)
 graph.add_edge(NODE_RETRIEVE_GRAPH,      NODE_HANDLE_RETRIEVE_RES)
 
-graph.add_conditional_edges(NODE_HANDLE_RETRIEVE_RES, res_handle_router)
 graph.add_edge(NODE_SEND_TO_LLM,         NODE_VALIDATE_ANSWER)
 
 #如果资料编号有错误，send_to_llm，如果资料编号没有错误，到post_guardrail处理,如果没有引用编号，拒绝回答
-graph.add_conditional_edges(NODE_VALIDATE_ANSWER, validate_answer_router)
 graph.add_edge(NODE_REFUSE_ANSWER, NODE_POST_GUARDRAIL)
 graph.add_edge(NODE_DANGER_HANDLER, NODE_POST_GUARDRAIL)
 graph.add_edge(NODE_FAST_ANSWER_HANDLER, END)
@@ -737,6 +692,9 @@ graph.add_edge(NODE_POST_GUARDRAIL, END)
 builder=graph #未编译的图
 graph=graph.compile()
 
+if __name__ == '__main__':
+
+    print(graph.get_graph().draw_mermaid())
 
 
 
