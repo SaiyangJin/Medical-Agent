@@ -1,5 +1,9 @@
 import datetime
 import traceback
+
+from src.langgraph_demo.langgraph_demo_graph_constant import to_jsonable
+
+
 def boom():
     return 1/0
 
@@ -18,7 +22,7 @@ def test():
         #两个相减是duration类，所以要提取出秒数
         print(f"方法:{boom.__name__} 耗时: {(end_time - start_time).total_seconds()} 秒")
         document = {"node_name": boom.__name__,
-                    "result": to_jsonable(result),,
+                    "result": to_jsonable(result),
                     "trace_id": trace_id,
                     "error": error,
                     "start_time": start_time,
