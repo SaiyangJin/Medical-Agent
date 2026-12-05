@@ -2,7 +2,6 @@
 from pathlib import Path
 import json
 from sqlalchemy import Text, Select
-from src.langgraph_demo.content_retrieve_graph import graph, trace_list
 from src.visible_trace.bad_case_replay import get_recently_run_id
 
 ROOT = Path(__file__).resolve().parents[2]

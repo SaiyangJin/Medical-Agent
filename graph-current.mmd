@@ -1,0 +1,47 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	fast_answer_judger(fast_answer_judger)
+	input_pre_handle(input_pre_handle)
+	input_greater(input_greater)
+	rewrite_with_history(rewrite_with_history)
+	retrieve_by_keyword(retrieve_by_keyword)
+	retrieve_by_embedding(retrieve_by_embedding)
+	retrieve_by_knowledge_graph(retrieve_by_knowledge_graph)
+	handle_retrieve_res(handle_retrieve_res)
+	send_to_llm(send_to_llm)
+	validate_answer(validate_answer)
+	post_guardrail(post_guardrail)
+	danger_situation_handler(danger_situation_handler)
+	refuse_answer_handler(refuse_answer_handler)
+	fast_answer_handler(fast_answer_handler)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> fast_answer_judger;
+	danger_situation_handler --> post_guardrail;
+	fast_answer_judger --> fast_answer_handler;
+	fast_answer_judger --> input_pre_handle;
+	handle_retrieve_res --> refuse_answer_handler;
+	handle_retrieve_res --> send_to_llm;
+	input_greater --> rewrite_with_history;
+	input_pre_handle --> danger_situation_handler;
+	input_pre_handle --> input_greater;
+	input_pre_handle --> refuse_answer_handler;
+	refuse_answer_handler --> post_guardrail;
+	retrieve_by_embedding --> handle_retrieve_res;
+	retrieve_by_keyword --> handle_retrieve_res;
+	retrieve_by_knowledge_graph --> handle_retrieve_res;
+	rewrite_with_history --> retrieve_by_embedding;
+	rewrite_with_history --> retrieve_by_keyword;
+	rewrite_with_history --> retrieve_by_knowledge_graph;
+	send_to_llm --> validate_answer;
+	validate_answer --> post_guardrail;
+	validate_answer --> send_to_llm;
+	fast_answer_handler --> __end__;
+	post_guardrail --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

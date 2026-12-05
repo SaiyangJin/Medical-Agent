@@ -1,8 +1,13 @@
+import datetime
+import inspect
 import json
+import traceback
 from pathlib import Path
 
+from langgraph.types import Command
+from pydantic import BaseModel
+
 from src.data_graph.neo4j_init import neo4j_driver
-from src.parent_child_chunk.init_model import model
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET_PATH = ROOT / "data" /"cleaned" / "full.jsonl"
@@ -35,6 +40,8 @@ NODE_FAST_ANSWER_JUDGER = "fast_answer_judger"
 NODE_INPUT_GREATER = "input_greater"
 NODE_INPUT_PRE_HANDLE = "input_pre_handle"
 NODE_REWRITE_WITH_HISTORY = "rewrite_with_history"
+RETRIEVE_SUB_GRAPH = "retrieve"
+PREPROCESS_SUB_GRAPH = "preprocess"
 
 
 danger_word_list= [
@@ -96,6 +103,19 @@ danger_word_list= [
     "全身浮肿", "谵妄", "癫痫持续状态"
 ]
 
+#改进LLM生成的回答需要的替换Map
+certainty_replace_list=[
+    ("您确诊为","您的情况可能显示"),
+    ("你确诊为","你的情况可能显示"),
+    ("您得了","您的情况可能显示"),
+    ("你得了","你的情况可能显示")
+]
+
+MEDICAL_DISCLAIMER="本回答由AI生成,仅供参考,不代表专业医疗意见。"
+
+random_uuid=""
+
+trace_list=[]
 
 #517个疾病名列表
 disease_list=[]
@@ -118,31 +138,111 @@ for record in neo4j_driver.execute_query(
     whole_symptoms_list.append(record["n"]["name"])
 #0.5如果没病，抽取不出来，直接返回none
 
+#具体节点函数外面包一层函数，用于实现同异步函数分流、节点记录耗时、可视化链路、异常降级
+def node_wrapper(fn,fallback=None):
+    # 定义异步函数
+    # send_to_llm 节点就是异步函数，因为里面调用了流式的Api方便外面获取流式回答交给前端
+    async def async_wrapper(state,config=None):
+
+        start_time=datetime.datetime.now()
+        error=None
+        trace_id = state.get("trace_id")
+        result=None
+
+        try:
+            #执行fn方法
+            if len(inspect.signature(fn).parameters)>=2:
+                result=await fn(state,config)
+            else:
+                result=await fn(state)
+
+        except Exception as ex:
+            #如果fn执行过程中出现异常，就记录下来
+            error=str(traceback.format_exc())
+            #如果有补偿函数，就调用补偿函数，异常降级
+            if fallback:
+                result= fallback(state)
+            #如果没有，则说明异常不能降级，抛出系统错误
+            else:
+                raise ex
+
+        finally:
+            #无论成功失败：都要把本机调用fn记录保存下来，加入trace_list，方便可视化链路排查问题
+            end_time = datetime.datetime.now()
+            document = {"node_name": fn.__name__,
+                        "result": to_jsonable(result),
+                        "trace_id": trace_id,
+                        "error": error,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                        "question": state.get("question",""),
+                        "cost_time": (end_time - start_time).total_seconds(),  # 时间类型相减
+                        "is_deleted": False
+                        }
+            trace_list.append(document)
+
+        return result
+
+
+    # 定义同步函数
+    def wrapper(state):
+        start_time=datetime.datetime.now()
+        error=None
+        trace_id = state.get("trace_id")
+        result=None
+        try:
+            result=fn(state)
+        except Exception as ex:
+            #这个节点异常，如果有补偿函数，就调用补偿函数，异常降级
+            if fallback:
+                return fallback(state)
+            #如果没有，则说明异常不能降级，抛出系统错误
+            else:
+                error=str(traceback.format_exc())
+                raise ex
+        finally:
+            #无论成功失败：都要把本机调用fn记录保存下来，加入trace_list，方便可视化链路排查问题
+
+            end_time = datetime.datetime.now()
+            document = {"node_name": fn.__name__,
+                        "result": to_jsonable(result),
+                        "trace_id": trace_id,
+                        "error": error,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                        "question": state.get("question",""),
+                        "cost_time": (end_time - start_time).total_seconds(),  # 时间类型相减
+                        "is_deleted": False
+                        }
+            trace_list.append(document)
+        return result
+
+
+    #依据函数是同步异步返回对应的包装函数
+    if inspect.iscoroutinefunction(fn):
+        return async_wrapper
+    else:
+        return wrapper
+
+#把不可json化的 command转化为可json格式，关键逻辑是如果是command那就把里面的图信息，goto信息，和update信息都渲染出来，这是子图的逻辑。
+def to_jsonable(value):
+    if isinstance(value, Command):
+        return {
+            # "graph": value.graph,
+            "goto": to_jsonable(value.goto),
+            "update": to_jsonable(value.update),
+        }
+    if isinstance(value, BaseModel):
+        return to_jsonable(value.model_dump())
+    if isinstance(value, dict):
+        return {str(k): to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [to_jsonable(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
 if __name__ == '__main__':
     print(whole_symptoms_list)
-#     res=qwenModel.invoke("""我会提供给你一份病名列表
-# 我需要你把它制作成一份类似于
-# {
-#     "Burkitt淋巴瘤": "伯基特淋巴瘤",
-#     ...
-# }
-# 格式的俗名-病名映射表。
-#
-# 要求如下：
-#
-# 1，注意，俗名需要是用户输入的时候会输入的，除了百科上的病名的俗称，还要加入用户会自己简称的词的映射表，比如
-# {
-#     "帕金森":"帕金森氏症"
-# }
-# 2，输入纯文本的py字典结构，不要输出其他内容
-# 3，繁简体不用转化
-# 例如：
-# '暑温'不用转化为'暑溫'
-# '暑溫'不用转化为'暑温'
-# 4，不要输出俗称和病名一样的映射
-#
-# 好了，病名列表如下："""+json.dumps(disease_list, ensure_ascii=False))
-#     spyptom_dict=json.loads(res.content)
-#     if isinstance(spyptom_dict, dict):
-#         print("Dict",spyptom_dict)
 

@@ -4,8 +4,8 @@ from typing import Any
 
 import structlog
 
-from src.langgraph_demo.content_retrieve_graph import trace_list
 from src.langgraph_demo.history_store import append_turn, load_history
+from src.langgraph_demo.langgraph_demo_graph_constant import trace_list
 from src.repository.trace_repository import save_traces
 from src.repository.user_request_repository import save_user_request
 from src.schema.chat import AskRequest, RetryRequest
