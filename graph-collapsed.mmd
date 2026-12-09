@@ -1,0 +1,16 @@
+graph TD
+    START([START]) --> preprocess[preprocess 子图<br/>缓存判断 · 预处理 · 指代消解]
+    preprocess -.->|缓存命中| fast_answer_handler
+    preprocess -.->|danger| danger_situation_handler
+    preprocess -.->|irrelevant| refuse_answer_handler
+    preprocess -.->|normal| retrieve[retrieve 子图<br/>关键词 · 向量 · 图谱]
+    retrieve --> handle_retrieve_res
+    handle_retrieve_res -->|正常| send_to_llm
+    handle_retrieve_res -.->|三路全挂| refuse_answer_handler
+    send_to_llm --> validate_answer
+    validate_answer -->|引用错误| send_to_llm
+    validate_answer -->|正常/无引用/重试3次| post_guardrail
+    danger_situation_handler --> post_guardrail
+    refuse_answer_handler --> post_guardrail
+    fast_answer_handler --> END([END])
+    post_guardrail --> END

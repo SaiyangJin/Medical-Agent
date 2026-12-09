@@ -1,0 +1,42 @@
+graph TD
+    START([START]) --> fast_answer_judger
+
+    subgraph preprocess[输入预处理子图 preprocess]
+        fast_answer_judger
+        input_pre_handle
+        input_greater
+        rewrite_with_history
+        fast_answer_judger -->|未命中缓存| input_pre_handle
+        input_pre_handle -->|normal| input_greater
+        input_greater --> rewrite_with_history
+    end
+
+    fast_answer_judger -.->|缓存命中| fast_answer_handler
+    input_pre_handle -.->|danger| danger_situation_handler
+    input_pre_handle -.->|irrelevant| refuse_answer_handler
+    rewrite_with_history -.->|normal| retrieve_start
+
+    subgraph retrieve[三路检索子图 retrieve]
+        retrieve_start([开始])
+        retrieve_by_keyword
+        retrieve_by_embedding
+        retrieve_by_knowledge_graph
+        retrieve_end([结束])
+        retrieve_start --> retrieve_by_keyword
+        retrieve_start --> retrieve_by_embedding
+        retrieve_start --> retrieve_by_knowledge_graph
+        retrieve_by_keyword --> retrieve_end
+        retrieve_by_embedding --> retrieve_end
+        retrieve_by_knowledge_graph --> retrieve_end
+    end
+
+    retrieve_end --> handle_retrieve_res
+    handle_retrieve_res -->|正常| send_to_llm
+    handle_retrieve_res -.->|三路全挂| refuse_answer_handler
+    send_to_llm --> validate_answer
+    validate_answer -->|引用错误| send_to_llm
+    validate_answer -->|正常/无引用/重试3次| post_guardrail
+    danger_situation_handler --> post_guardrail
+    refuse_answer_handler --> post_guardrail
+    fast_answer_handler --> END([END])
+    post_guardrail --> END
