@@ -40,9 +40,14 @@ NODE_FAST_ANSWER_JUDGER = "fast_answer_judger"
 NODE_INPUT_GREATER = "input_greater"
 NODE_INPUT_PRE_HANDLE = "input_pre_handle"
 NODE_REWRITE_WITH_HISTORY = "rewrite_with_history"
-RETRIEVE_SUB_GRAPH = "retrieve"
-PREPROCESS_SUB_GRAPH = "preprocess"
-
+RETRIEVE_SUB_GRAPH = "retrieve_sub_graph"
+PREPROCESS_SUB_GRAPH = "preprocess_sub_graph"
+NODE_RETRIEVE = "retrieve_node"
+NODE_DANGER_FORWARD = "danger_forward"
+NODE_INTENT_ROUTER = "intent_router"
+NODE_CHITCHAT = "chitchat_node"
+NODE_SAFETY_CHECK = "safety_check"
+MEDICAL_QA_SUB_GRAPH = "medical_qa_sub_graph"
 
 danger_word_list= [
     # === 1. 严重出血（口语化表达） ===
@@ -110,6 +115,23 @@ certainty_replace_list=[
     ("您得了","您的情况可能显示"),
     ("你得了","你的情况可能显示")
 ]
+
+RETRIEVE_NODE_SYSTEM_PROMPT = """你是医学资料检索规划器，只负责调用检索工具，不负责回答用户。
+
+当前用户问题中已提取的症状列表（可能为空）：
+{symptoms}
+
+可用工具：
+1. retrieve_by_keyword：BM25 关键词检索，适合问题里有明确病名或症状词的情况。
+2. retrieve_by_embedding：向量语义检索，适合口语化、描述较长、没有明确病名的情况。
+3. retrieve_by_knowledge_graph：症状-疾病知识图谱检索，适合多个症状组合、需要从症状推断疾病的情况。调用时 symptoms_list_in_question 必须传入上面给出的症状列表。
+
+规则：
+- 用户问题涉及医学内容时，至少调用一个工具；
+- 根据问题选择 1~2 个最合适的工具，不要三个无脑全调；
+- 一个工具结果为空时，可以换另一个工具，但总调用次数不超过 3 次；
+- 不要直接回答用户，不要输出总结或医疗建议，只调用工具。
+"""
 
 MEDICAL_DISCLAIMER="本回答由AI生成,仅供参考,不代表专业医疗意见。"
 

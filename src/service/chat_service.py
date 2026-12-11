@@ -5,7 +5,10 @@ from typing import Any
 import structlog
 
 from src.langgraph_demo.history_store import append_turn, load_history
-from src.langgraph_demo.langgraph_demo_graph_constant import trace_list
+from src.medical_agent_graph.langgraph_demo_graph_constant import (
+    NODE_SEND_TO_LLM,
+    trace_list,
+)
 from src.repository.trace_repository import save_traces
 from src.repository.user_request_repository import save_user_request
 from src.schema.chat import AskRequest, RetryRequest
@@ -32,8 +35,13 @@ async def stream_chat(graph: Any, ask_request: AskRequest) -> AsyncIterator[dict
         async for ev in graph.astream_events(
                 input={"question": question, "trace_id": thread_id, "history": history},
                 version="v2",
-                config=config):
+                config=config,
+                subgraphs=True):
             if ev["event"] == "on_chat_model_stream":
+                # 只转发最终回答节点；检索 Agent / 工具调用的 token 不推给前端
+                node_name = ev.get("metadata", {}).get("langgraph_node")
+                if node_name != NODE_SEND_TO_LLM:
+                    continue
                 if ev["data"]["chunk"].content:
                     chunk = ev["data"]["chunk"].content
                     answer += chunk
@@ -85,8 +93,12 @@ async def stream_retry(graph: Any, retry_request: RetryRequest) -> AsyncIterator
     answer = ""
     final_answer = ""
     try:
-        async for ev in graph.astream_events(None, version="v2", config=config):
+        async for ev in graph.astream_events(
+                None, version="v2", config=config, subgraphs=True):
             if ev["event"] == "on_chat_model_stream":
+                node_name = ev.get("metadata", {}).get("langgraph_node")
+                if node_name != NODE_SEND_TO_LLM:
+                    continue
                 if ev["data"]["chunk"].content:
                     chunk = ev["data"]["chunk"].content
                     answer += chunk

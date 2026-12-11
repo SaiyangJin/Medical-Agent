@@ -1,7 +1,7 @@
 import datetime
 import traceback
 
-from src.langgraph_demo.langgraph_demo_graph_constant import to_jsonable
+from src.medical_agent_graph.langgraph_demo_graph_constant import to_jsonable
 
 
 def boom():

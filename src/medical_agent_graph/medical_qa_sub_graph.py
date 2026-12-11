@@ -1,37 +1,63 @@
-import pypinyin
+import json
 import re
 import traceback
 
 import structlog
+from langchain.agents import create_agent
 
 from langgraph.types import RetryPolicy, Command
-from pydantic import BaseModel
 from src.langgraph_demo.init_redis import redis_template
-from src.langgraph_demo.preprocess_sub_graph import preprocess_sub_graph
-from src.langgraph_demo.retrieve_sub_graph import retrieve_sub_graph
-from src.parent_child_chunk.content_retrieve_constant import ABSTRACT_SYMPTOM_PROMPT
+from src.medical_agent_graph.preprocess_sub_graph import preprocess_sub_graph
 from langchain_core.runnables import RunnableConfig
-from src.langgraph_demo.langgraph_demo_graph_constant import (
+from src.medical_agent_graph.langgraph_demo_graph_constant import (
     NORMAL_CITATION, ERROR_CITATION, NO_CITATION,
     ANSWER_STATUS_NORMAL, ANSWER_STATUS_REFUSE,
-    NODE_DANGER_HANDLER,
     NODE_HANDLE_RETRIEVE_RES, NODE_SEND_TO_LLM,
-    NODE_POST_GUARDRAIL, NODE_REFUSE_ANSWER, ANSWER_STATUS_DANGER,
-    NODE_FAST_ANSWER_HANDLER, NODE_FAST_ANSWER_JUDGER, NODE_VALIDATE_ANSWER,
-    disease_list, NODE_INPUT_GREATER, common_disease_dict, alias_transport_white_list, whole_symptoms_list,
-    NODE_INPUT_PRE_HANDLE, NODE_REWRITE_WITH_HISTORY, node_wrapper, certainty_replace_list, MEDICAL_DISCLAIMER,
-    RETRIEVE_SUB_GRAPH, PREPROCESS_SUB_GRAPH
+    NODE_POST_GUARDRAIL, NODE_REFUSE_ANSWER,
+    NODE_FAST_ANSWER_HANDLER, NODE_VALIDATE_ANSWER,
+    node_wrapper, certainty_replace_list, MEDICAL_DISCLAIMER,
+     PREPROCESS_SUB_GRAPH, RETRIEVE_NODE_SYSTEM_PROMPT, NODE_RETRIEVE
 )
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.messages import HumanMessage, AIMessage
-from typing import TypedDict, Literal, cast
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, ToolMessage
+from typing import TypedDict
 from langgraph.graph import StateGraph,START,END
+
 from src.parent_child_chunk.init_model import model
+from src.medical_agent_graph.mcp_tools import get_calculator_tools
+from src.tools.retrieve_tools import retrieve_by_embedding, retrieve_by_keyword, retrieve_by_knowledge_graph
 
 logger = structlog.get_logger(__name__)
 
 #======================================预定义常量=======================================
+_retrieval_agent = None
+_retrieval_agent_with_calc = None
 
+
+async def _get_retrieval_agent(with_calculator: bool):
+    """按是否挂计算器工具，缓存两种 Agent。"""
+    global _retrieval_agent, _retrieval_agent_with_calc
+
+    if with_calculator:
+        if _retrieval_agent_with_calc is None:
+            calculator_tools = await get_calculator_tools()
+            _retrieval_agent_with_calc = create_agent(
+                model=model,
+                tools=[
+                    retrieve_by_embedding,
+                    retrieve_by_keyword,
+                    retrieve_by_knowledge_graph,
+                    *calculator_tools,
+                ],
+            )
+        return _retrieval_agent_with_calc
+
+    if _retrieval_agent is None:
+        _retrieval_agent = create_agent(
+            model=model,
+            tools=[retrieve_by_embedding, retrieve_by_keyword, retrieve_by_knowledge_graph],
+        )
+    return _retrieval_agent
 
 
 #=======================================LangGraph=======================================
@@ -59,22 +85,17 @@ class State(TypedDict):
     standard_top_level: int
     symptoms_list_in_question:list
     text_symptom_dict_list:list
-    embedding_retrieval_status:bool
-    keyword_retrieval_status:bool
-    graph_retrieval_status:bool
     refuse_answer:str
     danger_answer:str
     input_pre_handle_label:str
     input_pre_handle_reason:str
     history:list #会话历史消息：[{"role":"user"|"assistant","content":"..."}]
+    need_calculator: bool
+    calculator_result: dict | None
 
 
 #结构化输出类，规定llm输出的内容要按照如下模式，这边用于预处理函数的时候需要llm产出本次信息标签、理由、文本症状字典列表、危险答案
 
-
-#安全检查出危险情况之后，调用的函数
-def danger_situation_handler(state:State):
-    return {"answer": state["danger_answer"],"answer_status":ANSWER_STATUS_DANGER}
 
 #输入预处理函数(节点)，主要是判断问题类型，提取出句中症状和文本症状对应表
 
@@ -88,16 +109,106 @@ def get_score(doc,question:str)->int:
         return 0
     return 1
 
+
+
+
+def _normalize_tool_content(content):
+    """兼容普通工具的 JSON 字符串和 MCP 工具的 content blocks。"""
+    if isinstance(content, str):
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError:
+            return content
+
+    if isinstance(content, list):
+        texts = [
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        raw = "".join(texts)
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return raw
+
+    return content
+
+
+#检索节点
+async def retrieve_node(state:State):
+    #三路调用结果
+    keyword_res, embedding_res, graph_res = [], [], []
+    calculator_result = None
+
+    with_calculator = bool(state.get("need_calculator"))
+    try:
+        retrieval_agent = await _get_retrieval_agent(with_calculator)
+    except Exception:
+        logger.exception("计算器 MCP 工具加载失败，降级为普通检索")
+        retrieval_agent = await _get_retrieval_agent(False)
+        with_calculator = False
+
+    result = await retrieval_agent.ainvoke({
+        "messages": [
+            SystemMessage(content=RETRIEVE_NODE_SYSTEM_PROMPT.format(
+                symptoms=json.dumps(state.get("symptoms_list_in_question", []), ensure_ascii=False)
+            )),
+            HumanMessage(content=state["changed_question"])
+        ]
+    })
+
+    #遍历结果的message，找到 tool message，获取到结果
+    for msg in result["messages"]:
+        if not isinstance(msg, ToolMessage):
+            continue
+
+        data = _normalize_tool_content(msg.content)
+
+        if msg.name == "retrieve_by_keyword":
+            keyword_res = data
+        elif msg.name == "retrieve_by_embedding":
+            embedding_res = data
+        elif msg.name == "retrieve_by_knowledge_graph":
+            graph_res = data
+        elif msg.name == "calculate":
+            # MCP 计算器的结构化结果，后续拼进 info
+            calculator_result = data
+            logger.info("计算器结果", calculator_result=calculator_result)
+
+    logger.info(
+        "检索结果",
+        keyword=len(keyword_res),
+        embedding=len(embedding_res),
+        graph=len(graph_res),
+        need_calculator=with_calculator,
+    )
+
+    return {
+        "embedding_res": embedding_res,
+        "keyword_res": keyword_res,
+        "graph_res": graph_res,
+        "calculator_result": calculator_result,
+    }
+
+
 #处理检索结果,去重,拼贴info
 def handle_retrieve_res(state:State):
-    #0,如果三路都挂，直接维护一个refuse_answer
-    if not state.get("embedding_retrieval_status", True) and not state.get("keyword_retrieval_status",True) and not state.get("graph_retrieval_status",True):
-        return Command(goto=NODE_REFUSE_ANSWER, update={"refuse_answer":"系统超时，请稍后再试","keyword_res":[],"graph_res":[],"info":"","finally_res":[],"file_nos":[]})
+    embedding_res = state.get("embedding_res") or []
+    keyword_res = state.get("keyword_res") or []
+    graph_res = state.get("graph_res") or []
+    calculator_result = state.get("calculator_result")
 
-    #1,取出两个返回的结果
-    embedding_res = state['embedding_res']
-    keyword_res = state['keyword_res']
-    graph_res = state['graph_res']
+    # 三路检索和计算器都没有结果，才提示“没有资料”
+    if not embedding_res and not keyword_res and not graph_res and not calculator_result:
+        return Command(goto=NODE_REFUSE_ANSWER
+            , update={"refuse_answer":"资料库中没有检索到你描述的情况，如有不适，请尽快就医"
+            ,"keyword_res":[]
+            ,"graph_res":[]
+            ,"info":""
+            ,"finally_res":[]
+            ,"file_nos":[]})
+
     changed_question=state["changed_question"]
     nos = []
     embedding_ids=set()
@@ -146,6 +257,13 @@ def handle_retrieve_res(state:State):
         #拼  贴带换行，结构化的资料语句
         nos.append(index+1)
         info+=f"\n\n[{index+1}]:【{text['disease']}-{text['title']}】{text['text']}\n\n"
+
+    # 计算器结果也拼进 info，让最终回答模型一起使用
+    if calculator_result:
+        info += "\n\n【医学计算器结果】\n" + json.dumps(
+            calculator_result, ensure_ascii=False
+        ) + "\n"
+
     return Command(goto=NODE_SEND_TO_LLM, update={"keyword_res":temp_keyword_res,"graph_res":graph_res,"info":info,"finally_res":list_all,"file_nos":nos})
 
 #定义系统提示词，发送给大模型，取得结果
@@ -285,8 +403,6 @@ def post_guardrail(state:State):
 def refuse_answer_handler(state:State):
     return {"answer": state["refuse_answer"],"answer_status":ANSWER_STATUS_REFUSE}
 
-#工具函数，判断问题有没有关键词
-
 
 #判断问题是否需要fast_answer
 
@@ -295,22 +411,6 @@ def fast_answer_handler(state:State):
     return {"answer": state["fast_answer"],"answer_status":ANSWER_STATUS_NORMAL}
 
 #================================异常降级：补偿函数区=================================
-
-
-def embedding_fall_back(state:State):
-    logger.error("向量检索节点出错,错误信息:%s",traceback.format_exc())
-    return {"embedding_retrieval_status":False,"embedding_res":[]}
-
-def keyword_fall_back(state:State):
-    logger.error("关键词检索节点出错,错误信息:%s",traceback.format_exc())
-    return {"keyword_retrieval_status":False,"keyword_res":[]}
-
-def graph_fall_back(state:State):
-    logger.error("知识图谱检索节点出错,错误信息:%s",traceback.format_exc())
-    return {"graph_retrieval_status":False,"graph_res":[]}
-
-
-
 
 #整个建图流程：
 # 1，根据START创建图
@@ -329,11 +429,10 @@ graph.add_node(NODE_SEND_TO_LLM,         node_wrapper(send_to_llm),retry_policy=
 graph.add_node(NODE_HANDLE_RETRIEVE_RES, node_wrapper(handle_retrieve_res),retry_policy=standardRetryPolicy)
 graph.add_node(NODE_VALIDATE_ANSWER,  node_wrapper(validate_answer),retry_policy=standardRetryPolicy)
 graph.add_node(NODE_POST_GUARDRAIL,      node_wrapper(post_guardrail),retry_policy=standardRetryPolicy)
-graph.add_node(NODE_DANGER_HANDLER,      node_wrapper(danger_situation_handler),retry_policy=standardRetryPolicy)
 graph.add_node(NODE_REFUSE_ANSWER,       node_wrapper(refuse_answer_handler),retry_policy=standardRetryPolicy)
 graph.add_node(NODE_FAST_ANSWER_HANDLER, node_wrapper(fast_answer_handler),retry_policy=standardRetryPolicy )
 graph.add_node(PREPROCESS_SUB_GRAPH, preprocess_sub_graph)
-graph.add_node(RETRIEVE_SUB_GRAPH, retrieve_sub_graph)
+graph.add_node(NODE_RETRIEVE, node_wrapper(retrieve_node))
 
 #3，增加所有边
 #紧急情况检查优先
@@ -342,20 +441,19 @@ graph.add_edge(START, PREPROCESS_SUB_GRAPH)
 #如果安全检查没有问题，到retrieve_by_keyword_node和retrieve_by_embedding_node
 
 #4，尾部连接
-graph.add_edge(RETRIEVE_SUB_GRAPH, NODE_HANDLE_RETRIEVE_RES)
+graph.add_edge(NODE_RETRIEVE, NODE_HANDLE_RETRIEVE_RES)
 graph.add_edge(NODE_SEND_TO_LLM,         NODE_VALIDATE_ANSWER)
 
 #如果资料编号有错误，send_to_llm，如果资料编号没有错误，到post_guardrail处理,如果没有引用编号，拒绝回答
 graph.add_edge(NODE_REFUSE_ANSWER, NODE_POST_GUARDRAIL)
-graph.add_edge(NODE_DANGER_HANDLER, NODE_POST_GUARDRAIL)
 graph.add_edge(NODE_FAST_ANSWER_HANDLER, END)
 graph.add_edge(NODE_POST_GUARDRAIL, END)
 
 builder=graph #未编译的图
-graph=graph.compile()
+medical_qa_sub_graph=graph.compile()
+graph=medical_qa_sub_graph
 
 if __name__ == '__main__':
-
     print(graph.get_graph().draw_mermaid())
 
 

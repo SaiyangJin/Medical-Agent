@@ -1,11 +1,9 @@
-from content_retrieve_graph import retrieve_by_keyword,retrieve_by_embedding,retrieve_by_knowledge_graph
+from src.medical_agent_graph.main_graph import retrieve_by_keyword,retrieve_by_embedding,retrieve_by_knowledge_graph
 import json
 from pathlib import Path
 from rich.console import Console
-from rich.panel import Panel
 from rich.rule import Rule
 
-from rich.table import Table
 from rich.text import Text
 RAW_DIR = Path(__file__).resolve().parents[2] / "data" / "test"
 SOURCE_PATH = RAW_DIR / "cases_score.jsonl"

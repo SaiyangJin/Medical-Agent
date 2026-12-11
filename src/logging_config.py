@@ -74,3 +74,6 @@ def setup_logging() -> None:
         logger = logging.getLogger(name)
         logger.handlers.clear()
         logger.propagate = True
+
+setup_logging()
+logger = structlog.get_logger(__name__)

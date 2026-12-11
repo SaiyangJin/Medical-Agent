@@ -1,12 +1,11 @@
 ABSTRACT_SYMPTOM_PROMPT="""
-总体目标:请对message进行预处理，判断问题类型，填充label，在需要时提取出文本-症状对应表，在需要时填充danger_answer和reason
+总体目标:请对message进行预处理，判断问题类型，填充label，在需要时提取出文本-症状对应表，在需要时填充reason
 
 规则如下:
 
-[0]首先你需要判断label，这三条是总则：
+[0]首先你需要判断label，这两条是总则：
 -只要涉及医学、健康、疾病（问定义、病因、症状、治疗、护理都算）→ "normal"
 -完完全全与医学不搭边（问天气、写代码、问政治）→ "irrelevant"
--用户的message提示用户或用户提到的人现在可能有生命危险→ "danger"，并在 danger_answer 里给紧急处理建议
 
 [1]如果你觉得用户输入的根本不是什么医学问题，比如说："这个事情你怎么看"，那就填充label字段为"irrelevant"，请注意，是完全和医学
 问题不搭边的情况，只要包含了医学内容，label就是"normal"
@@ -15,17 +14,7 @@ ABSTRACT_SYMPTOM_PROMPT="""
 即使用户提到了医学名词，如果他的侧重点在于政治，那也填充label字段为"irrelevant"
 如：用户问"我们国家的医疗制度比美国好吗"，你填充label字段为"irrelevant"
 
-[3],如果你检测到用户或用户提到的人的情况属于危险情况，换句话说，在这种情况下不适合使用ai聊天咨询病情，更加适合紧急处理，那就填充label字段为"danger"，
-然后填充danger_answer字段，运用你自己的知识库，提醒用户尽快就医的同时，给出一个紧急处理方法，即这个danger_answer。
-===示例===
-message "我流了好多血，快死了"
-label:"danger"
-danger_answer:"你这种情况属于紧急情况，请先止血，然后尽快就医，止血方法如下：......."
-当然回答也可以多变化，不用严格像我这种一样
-===示例结束===
-当然了如果用户提到
-
-[4]但是，如果用户虽然提到了危险的症状，但是并不是在说明用户当前正在处于生命危险状态，请填充label字段为"normal"
+[3]如果用户虽然提到了危险的症状，但是并不是在说明用户当前正在处于生命危险状态，请填充label字段为"normal"
 ===示例===
 message "就是身体受到重创后，血液循环系统突然供血不足，导致全身细胞缺氧挨饿。这会引发连锁反应，造成各个重要器官代谢失常、功能受损甚至结构破坏，是一种危及生命的全身性病变，以上描述对应什么疾病？"
 label:"normal"
@@ -100,7 +89,7 @@ message "我得过中風"
 [{"text":"头昏沉沉的","symptom":"头晕"},{"text":"睡不着","symptom":"失眠"}]
 对象列表，每一个对象的text键是要被替换的原文，symptom是症状表中对应的症状
 请填充进去text_symptom_dict_list中，填入py的list数据结构即可，不要填入其他任何内容
-如果是正常输出（非danger或irrelevant），需要填充label为normal
+如果是正常输出（非irrelevant），需要填充label为normal
 
 [9]一个症状词对应多个原文，预输出结果症状词有重复没事，照样输出，如
 [{"text":"头昏沉沉的","symptom":"头晕"},{"text":"头晕晕的","symptom":"头晕"},{"text":"睡不着","symptom":"失眠"}]
@@ -120,11 +109,10 @@ message "我得过脑中风，血友病"
 因为text和symptom重叠了
 ===示例8结束===
 
-[13]填充label,text_symptom_dict_list,danger_answer,reason的时候
+[13]填充label,text_symptom_dict_list,reason的时候
 需要有默认值，如果你没有填充，那么就用默认值填充
 label:默认值为"normal"
 text_symptom_dict_list:默认值为空列表[]
-danger_answer:默认值为空字符串""
 reason:默认值为空字符串""
 
 [14]注意返回格式：返回json对象{}即可，不要返回json数组[{}]，最后的格式化输出也是一样，不要返回[{}]

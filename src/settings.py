@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     log_level: str = Field(..., description="日志级别")
     log_dir: str = Field(..., description="日志目录")
 
+    # ---------- MCP ----------
+    mcp_calculator_url: str = Field(..., description="医学计算器 MCP 服务地址")
+
     # ---------- 派生配置 ----------
     @property
     def postgres_dsn(self) -> str:

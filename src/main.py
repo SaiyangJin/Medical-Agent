@@ -8,7 +8,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg_pool import AsyncConnectionPool
 
 from src.data_graph.neo4j_init import neo4j_driver
-from src.langgraph_demo.content_retrieve_graph import builder
+from src.medical_agent_graph.main_graph import builder
 from src.langgraph_demo.init_redis import redis_template
 from src.logging_config import setup_logging
 from src.parent_child_chunk.init_model import engine, get_pg_vector

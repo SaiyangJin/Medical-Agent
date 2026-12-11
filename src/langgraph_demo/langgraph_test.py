@@ -5,7 +5,7 @@ import uuid
 
 from sqlalchemy import insert
 
-from src.langgraph_demo.content_retrieve_graph import graph, trace_list
+from src.medical_agent_graph.main_graph import graph, trace_list
 from src.langgraph_demo.trace_table_init import trace_table
 from src.parent_child_chunk.init_model import engine
 from src.service.user_chat_table_init import user_chat_request_table

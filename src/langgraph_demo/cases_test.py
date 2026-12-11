@@ -10,7 +10,7 @@ from src.langgraph_demo.trace_table_init import request_table, trace_table
 from src.parent_child_chunk.init_model import engine
 import json
 import uuid
-from src.langgraph_demo.content_retrieve_graph import graph, trace_list
+from src.medical_agent_graph.main_graph import graph, trace_list
 ROOT = Path(__file__).resolve().parents[2]
 CASES_PATH=ROOT/"data"/"test"/"cases.jsonl"
 CASES_SINGLE_PATH=ROOT/"data"/"test"/"cases_1.jsonl"

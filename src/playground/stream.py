@@ -1,4 +1,4 @@
-from src.langgraph_demo.content_retrieve_graph import graph
+from src.medical_agent_graph.main_graph import graph
 import uuid
 import asyncio
 #异步函数：graph以流式运行,这样获取到的ev就是一个个token了，而且需要async异步循环，因为astream是异步输出的

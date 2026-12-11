@@ -1,5 +1,5 @@
 #测试时间旅行，获取到state，然后本地开始调试，复现BUG，只有时间旅行才能具备本地调试的能力
-from src.langgraph_demo.content_retrieve_graph import graph
+from src.medical_agent_graph.main_graph import graph
 
 #传入会话id和节点名称，从此节点名称跑整张图
 async def replay_by_node(thread_id,node_name):

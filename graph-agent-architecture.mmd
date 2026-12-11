@@ -1,0 +1,50 @@
+graph TD
+    START([START]) --> safety_check
+
+    subgraph outer[主图 : 意图路由]
+        safety_check[安全检查<br/>危险词规则]
+        intent_router[意图识别<br/>danger / medical_qa / chitchat<br/>need_calculator]
+        safety_check -->|未命中危险词| intent_router
+    end
+
+    safety_check -.->|命中危险词| danger_node[danger 节点<br/>急救提示]
+    intent_router -.->|danger| danger_node
+    intent_router -.->|chitchat<br/>need_calculator=false| chitchat_plain[闲聊节点<br/>普通模型]
+    intent_router -.->|chitchat<br/>need_calculator=true| chitchat_calc[闲聊节点<br/>计算器 Agent]
+    intent_router -.->|medical_qa<br/>透传 need_calculator| medical_qa
+
+    subgraph medical_qa[medical_qa 子图]
+        mp_start([进入]) --> fast_answer_judger
+        fast_answer_judger -.->|缓存命中| fast_answer_handler
+        fast_answer_judger -->|未命中| input_pre_handle
+        input_pre_handle -->|normal| input_greater
+        input_pre_handle -.->|irrelevant| no_result
+        input_greater --> rewrite_with_history
+        rewrite_with_history --> retrieve_agent
+
+        subgraph retrieval[检索 Agent]
+            retrieve_agent[LLM 选择工具]
+            retrieve_tools[检索工具<br/>keyword / vector / graph]
+            calc_tools[计算器 MCP<br/>list_calculators<br/>get_calculator_info<br/>calculate]
+            retrieve_agent --> retrieve_tools
+            retrieve_agent -.->|need_calculator=true| calc_tools
+        end
+
+        retrieve_tools --> handle_retrieve_res
+        calc_tools --> handle_retrieve_res
+        handle_retrieve_res -->|有资料 / 计算器结果| send_to_llm
+        handle_retrieve_res -.->|全部为空| no_result[no_result<br/>提示未检索到]
+        send_to_llm --> validate_answer
+        validate_answer -->|引用错误| send_to_llm
+        validate_answer -->|正常 / 无引用 / 重试3次| post_guardrail
+        fast_answer_handler --> post_guardrail
+        no_result --> post_guardrail
+        post_guardrail --> mq_done([子图完成])
+    end
+
+    mq_done --> DONE([END])
+    danger_node --> DONE
+    chitchat_plain --> DONE
+    chitchat_calc --> DONE
+
+    calc_tools -.->|MCP HTTP :8010| mcp_server[(Medical-Calculator<br/>MCP Server)]

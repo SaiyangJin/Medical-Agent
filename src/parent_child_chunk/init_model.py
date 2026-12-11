@@ -1,6 +1,7 @@
 #导入环境变量包
 import asyncio
 
+from langchain.agents import create_agent
 #引入向量数据库操作包
 from langchain_postgres import PGVector
 #导入向量模型类
@@ -41,6 +42,8 @@ def get_pg_vector() -> PGVector:
 #创建大语言模型
 model = ChatOpenAI(base_url=settings.llm_base_url,
                    model=settings.llm_model, api_key=settings.dashscope_api_key, timeout=settings.llm_timeout)
+
+
 # backupModel = ChatOpenAI(base_url="https://ws-8v7hg43jappdrllz.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
 #                          model="qwen3.8-27b", api_key=os.environ.get("DASHSCOPE_API_KEY"), timeout=300000)
 

@@ -9,13 +9,12 @@ from typing import Literal, TypedDict, cast
 
 import pypinyin
 import structlog
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import START, StateGraph
 from langgraph.types import Command
 from pydantic import BaseModel
 
 from src.langgraph_demo.init_redis import redis_template
-from src.langgraph_demo.langgraph_demo_graph_constant import (
-    NODE_DANGER_HANDLER,
+from src.medical_agent_graph.langgraph_demo_graph_constant import (
     NODE_FAST_ANSWER_HANDLER,
     NODE_FAST_ANSWER_JUDGER,
     NODE_INPUT_GREATER,
@@ -23,13 +22,12 @@ from src.langgraph_demo.langgraph_demo_graph_constant import (
     NODE_REFUSE_ANSWER,
     NODE_REWRITE_WITH_HISTORY,
     RETRIEVE_SUB_GRAPH,
-    ANSWER_STATUS_DANGER,
     ANSWER_STATUS_REFUSE,
     alias_transport_white_list,
     common_disease_dict,
     disease_list,
     node_wrapper,
-    whole_symptoms_list,
+    whole_symptoms_list, NODE_RETRIEVE,
 )
 from src.parent_child_chunk.content_retrieve_constant import ABSTRACT_SYMPTOM_PROMPT
 from src.parent_child_chunk.init_model import model
@@ -54,10 +52,9 @@ class State(TypedDict):
 
 
 class OutputStructure(BaseModel):
-    label: Literal["danger", "irrelevant", "normal"]
+    label: Literal["irrelevant", "normal"]
     reason: str
     text_symptom_dict_list: list
-    danger_answer: str
 
 
 def input_pre_handle(state: State):
@@ -78,7 +75,6 @@ def input_pre_handle(state: State):
         label = res.label
         reason = res.reason
         logger.info("本条评判", label=label, reason=reason)
-        danger_answer = res.danger_answer
         text_symptom_dict_list = res.text_symptom_dict_list
 
         if text_symptom_dict_list:
@@ -93,19 +89,6 @@ def input_pre_handle(state: State):
                     "symptoms_list_in_question": symptoms_list_in_question,
                     "text_symptom_dict_list": text_symptom_dict_list,
                     "input_pre_handle_label": label,
-                },
-            )
-
-        if label == "danger":
-            # 危险出口：跳到父图的危险处理节点
-            return Command(
-                graph=Command.PARENT,
-                goto=NODE_DANGER_HANDLER,
-                update={
-                    "input_pre_handle_label": label,
-                    "answer_status": ANSWER_STATUS_DANGER,
-                    "danger_answer": danger_answer,
-                    "is_danger": True,
                 },
             )
 
@@ -146,7 +129,7 @@ def _to_retrieve(state: State, changed_question: str):
     update = _normal_update(state, changed_question)
     return Command(
         graph=Command.PARENT,
-        goto=RETRIEVE_SUB_GRAPH,
+        goto=NODE_RETRIEVE,
         update=update,
     )
 
