@@ -2,9 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/LangChain-Medical-Agent.iml" filepath="$PROJECT_DIR$/LangChain-Medical-Agent.iml" />
-      <module fileurl="file://$PROJECT_DIR$/front_end/front_end.iml" filepath="$PROJECT_DIR$/front_end/front_end.iml" />
-      <module fileurl="file://$PROJECT_DIR$/untitled/untitled.iml" filepath="$PROJECT_DIR$/untitled/untitled.iml" />
+      <module fileurl="file://$PROJECT_DIR$/langChain_medical_agent.iml" filepath="$PROJECT_DIR$/langChain_medical_agent.iml" />
     </modules>
   </component>
 </project>
