@@ -8,5 +8,10 @@ logs/
 
 .idea
 
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+
 front_end/node_modules
 
